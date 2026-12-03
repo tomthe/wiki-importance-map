@@ -38,12 +38,17 @@ into map tiles, and a static site that reads them. There is no server (even for 
 
 ```
 pipeline/   dumps -> articles.parquet -> tiles + search index
-data/       pipeline output (gitignored)
-src/        the site, as ES modules
+data/       pipeline output: the packed tiles and the search index
+voyage/     the travel map's page and its own data/
+src/        the site, as ES modules, shared by both maps
 tools/      serve.py, a dev server that understands HTTP Range
 index.html  the page
 tests/      Python-encoder / JS-decoder round trips, browser checks
 ```
+
+The site needs nothing installed. The pipeline and its tests need Python and
+`pip install -r requirements.txt` (DuckDB, polars, pyarrow, numpy,
+indexed_bzip2).
 
 ## Running the site
 
@@ -597,6 +602,7 @@ python -m tests.test_build_master   # the join's SQL, on synthetic shards
 python -m tests.test_spread         # the phyllotaxis spread's invariants
 python -m tests.test_voyage_wikitext  # travel map: listings out of wikitext
 node tests/season_check.mjs          # travel map: monthly importance in the browser
+node tests/tiles_check.mjs           # tile cache: stable arrays, failed requests retried
 ```
 
 All of them run in seconds and need no dumps. The first two exist because the
@@ -618,6 +624,15 @@ depend on input row order — and that `build_tiles` and `build_search` land on
 identical coordinates, since they filter different rows and a divergence there
 would fly you to a person's birthplace with the person off-screen.
 
+`tiles_check` drives `TileManager` against a pack that can be told to fail. It
+pins down two things nothing on screen shows until they break: that
+`visibleItems()` returns the *same array* until a tile arrives or the view's
+tile set changes — `main.js` and deck.gl both read that identity as "nothing
+new", and a fresh array per frame puts every dot's buffers back on the per-frame
+path — and that a tile whose request failed is asked for again (after 15
+seconds, or at once when the browser reports it is back online) instead of
+staying a hole in the map until reload.
+
 For the site itself, start a headless Chromium with
 `--remote-debugging-port=9222` and run:
 
@@ -636,11 +651,14 @@ data, because `encodeSelection` and `parseSelection` are plain functions.
 `browser_check` reports console errors, failed requests, how many tile and
 search requests were made and how many labels were drawn, and saves a
 screenshot. `interaction_check` drives the real UI: the default category
-selection, that People is present and starts on, filtering a category off and
+selection, that People is a category of its own, filtering a category off and
 back on, subcategory expansion, search, flying to a result, the detail panel
 with its live Wikipedia summary and thumbnail, that the new tile columns reach
 that panel, the density slider, all three crowding controls, population sizing,
-and all / none. It also drives the shareable URL in both directions — that a
+and all / none. One step clicks a real label with the mouse rather than building
+a panel of its own, because that is the only way to test the wiring: that the
+click opens the right article, that Escape closes it, and that closing it hands
+the space it covered back to the labels. It also drives the shareable URL in both directions — that a
 change to the selection reaches the hash, that a pasted hash reaches the panel
 and the map, and that a link with no selection restores the defaults.
 
@@ -667,9 +685,10 @@ label, so it needs to know where one is: `window.labelBoxes()` reports the
 screen rectangles the label canvas last drew, and it is a console aid as much as
 a test seam. It writes two screenshots, the popup and the sheet.
 
-There is no Node on this machine's PATH; the scripts run under the Node bundled
-inside VS Code (`ELECTRON_RUN_AS_NODE=1 "…/Code.exe" script.mjs`), and the
-Python tests find it automatically.
+The `.mjs` scripts need Node 22 or later, for its built-in `WebSocket`. Where
+there is no Node on the PATH they also run under the one bundled inside VS Code
+(`ELECTRON_RUN_AS_NODE=1 "…/Code.exe" script.mjs`), and the Python tests look
+for `NODE_BIN`, then the PATH, then that.
 
 To exercise the whole path without an hour of extraction:
 
@@ -691,6 +710,7 @@ and the deepest-zoom budget both have something to bite on.
 | Module | Responsibility |
 |---|---|
 | `src/main.js` | wiring, view state, URL hash, controls |
+| `src/site.js` | everything that differs between the two maps |
 | `src/pack.js` | range reads over the packed files, request coalescing |
 | `src/tiles.js` | `TileManager` — what to load, caching, aborting, eviction |
 | `src/decode.js` | the binary tile decoder |
@@ -869,10 +889,14 @@ What it gives up:
 
 Settlements and Administrative start unchecked. They are the two categories the
 importance score favours hardest, so with them on the first view is city and
-country names — which is what the basemap underneath already says. Both are one
-click away in the filter list, and `DEFAULT_OFF` in `src/main.js` is the whole
-of it. People starts *on*: it is the layer this map did not have, and unlike
-Settlements it duplicates nothing on the basemap underneath.
+country names — which is what the basemap underneath already says. People
+starts unchecked too: it duplicates nothing underneath, but it is the largest
+layer by far and every point in it is approximate. All three are one click away
+in the filter list, and `defaultOff` in `src/site.js` is the whole of it.
+
+The page opens in the theme the system asks for (`prefers-color-scheme`) and
+remembers the choice once the ◐ button has been used. Escape closes the detail
+panel.
 
 Hover shows the name, category, description, where it is, population,
 elevation, founding year and both importance signals — all of it out of the
@@ -948,7 +972,7 @@ characters a fragment leaves alone, so nothing is ever percent-escaped:
 | `0.2.9` | those three, all of their subcategories |
 | `0~1,3-5` | category 0, only subcategories 1 and 3–5 |
 | `9!0` | category 9, all of its subcategories except 0 |
-| *(absent)* | however the map opens — see `DEFAULT_OFF` |
+| *(absent)* | however the map opens — see `defaultOff` in `src/site.js` |
 
 `~` and `!` both exist because a partial selection is usually "the one I ticked"
 or "the one I unticked", and whichever spells it shorter is the one written:
@@ -1016,8 +1040,19 @@ rebuild twice and the repository is past its recommended size, and only a
 history rewrite gets it back. Six files instead of 183,437 does not change
 that, it just makes each copy cheaper to move around.
 
-So `data/` is gitignored on `master`, which carries only source and its
-history, and the site is published to a **`gh-pages` branch that is one root
+**Where this repository is today:** the data is simply committed on `main` —
+`data/` and `voyage/data/`, 640 MB between them — and Pages serves that
+branch. One copy is fine. Every rebuild committed the same way adds another
+one to the history for good.
+
+`data/*` is in `.gitignore` all the same, so a pipeline rerun does not flood
+`git status`. That has one sharp edge: the parts that are already tracked show
+up as modified, but a rebuild that produces a *new* part (`tiles.006.bin`) is
+invisible to `git add .`, and the manifest then points at a file that was never
+pushed. After a rebuild, `git add -f data voyage/data`.
+
+The way out, once the history starts to matter, is to keep only source on
+`main` and publish the site to a **`gh-pages` branch that is one root
 commit**:
 
 ```sh
@@ -1033,11 +1068,11 @@ often the pipeline is rerun. It also refuses to push if any file has crept over
 GitHub's 100 MiB hard limit, because that rejection otherwise arrives only
 after uploading everything. Point Pages at `gh-pages` / root once.
 
-Two things to know about the rewrite that got here: force-pushing rewrote
-public history, so any existing clone needs `git fetch && git reset --hard
-origin/master`; and GitHub does not immediately reclaim unreachable blobs, so
-the repository's reported size stays high until their gc runs. Neither blocks
-anything at this size.
+Two things to know before switching: taking the copies already committed out
+of `main` means rewriting public history and force-pushing, so any existing
+clone then needs `git fetch && git reset --hard origin/main`; and GitHub does
+not immediately reclaim unreachable blobs, so the repository's reported size
+stays high until their gc runs. Neither blocks anything at this size.
 
 The alternative, if the data keeps growing, is to keep Pages for the site and
 put `data/` in an object store with free egress — Cloudflare R2 with a public

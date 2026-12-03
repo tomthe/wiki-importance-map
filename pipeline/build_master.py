@@ -289,9 +289,12 @@ def main() -> None:
             WHERE qid IN (SELECT qid FROM mapped) GROUP BY qid
         ),
         mono AS (
+            -- One P1705 value and *its* language. Two independent max() calls
+            -- would pair the label of one value with the language of another
+            -- whenever an item has several native labels.
             SELECT qid,
-                   max(CASE WHEN pid = 1705 THEN value END) AS native_label,
-                   max(CASE WHEN pid = 1705 THEN lang  END) AS native_lang
+                   max(value)            AS native_label,
+                   arg_max(lang, value)  AS native_lang
             FROM read_parquet('{truthy}/claims_mono_*.parquet')
             WHERE pid = 1705 AND qid IN (SELECT qid FROM mapped) GROUP BY qid
         )

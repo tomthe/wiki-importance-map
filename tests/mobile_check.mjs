@@ -323,12 +323,54 @@ if (target) {
   await sleep(400);
 
   // --- 5. a tap on empty map dismisses, a drag never opens anything --------
-  await tap(target.x, target.y);
-  await tap(WIDTH / 2, HEIGHT - 60);
-  const dismissed = await evaluate(
-    `getComputedStyle(document.getElementById("tooltip")).display === "none"`
+  // Closing the sheet hands its space back to the labels, so they have been
+  // chosen again: the label tapped above may have moved, and the strip the
+  // sheet covered is no longer guaranteed to be empty. Both taps are therefore
+  // aimed at what is on screen *now*.
+  const again = await evaluate(`(() => {
+    const boxes = window.labelBoxes?.() ?? [];
+    const clear = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      return Boolean(el && el.closest("#map") && !el.closest(".panel, .maplibregl-ctrl"));
+    };
+    const label = boxes.find(b =>
+      b.y0 > 120 && b.y1 < innerHeight - 160 && b.x0 > 8 && b.x1 < innerWidth - 8 &&
+      clear((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2));
+    // Points on the map ranked by how far they are from the nearest label. The
+    // dots are not listed anywhere a test can read, so a point can still land
+    // on one - which is why several are returned and tried in turn.
+    const gap = (x, y) => Math.min(...boxes.map(b =>
+      Math.hypot(Math.max(b.x0 - x, 0, x - b.x1), Math.max(b.y0 - y, 0, y - b.y1))));
+    const empty = [];
+    for (let y = 140; y < innerHeight - 80; y += 36) {
+      for (let x = 30; x < innerWidth - 20; x += 36) {
+        if (clear(x, y)) empty.push({ x, y, gap: gap(x, y) });
+      }
+    }
+    empty.sort((a, b) => b.gap - a.gap);
+    return {
+      label: label && { x: (label.x0 + label.x1) / 2, y: (label.y0 + label.y1) / 2 },
+      empty: empty.filter(p => p.gap > 30).slice(0, 6),
+    };
+  })()`);
+  const popupOpen = `getComputedStyle(document.getElementById("tooltip")).display !== "none"`;
+  if (again.label) await tap(again.label.x, again.label.y);
+  step(
+    "a tap still opens the popup after the panel has closed",
+    Boolean(again.label) && (await evaluate(popupOpen)) === true,
+    JSON.stringify(again.label)
   );
-  step("a tap on the map dismisses the popup", dismissed === true);
+  let dismissed = false;
+  for (const point of again.empty) {
+    await tap(point.x, point.y);
+    dismissed = (await evaluate(popupOpen)) === false;
+    if (dismissed) break; // otherwise it landed on a dot; try the next gap
+  }
+  step(
+    "a tap on the map dismisses the popup",
+    dismissed === true,
+    `${again.empty.length} empty point(s) tried`
+  );
 
   await drag({ x: WIDTH / 2, y: HEIGHT / 2 }, { x: WIDTH / 2 - 90, y: HEIGHT / 2 - 140 });
   const afterDrag = await evaluate(`(() => ({

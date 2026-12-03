@@ -62,6 +62,13 @@ export class Search {
     this.token = 0;
     this.active = -1;
     this.current = [];
+    // The input and its list are a combobox; say so, so a screen reader
+    // announces that results appeared and which one the arrow keys are on.
+    if (!results.id) results.id = "results";
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", results.id);
+    input.setAttribute("aria-expanded", "false");
     this.wire();
   }
 
@@ -70,6 +77,11 @@ export class Search {
     this.input.addEventListener("input", () => {
       clearTimeout(timer);
       timer = setTimeout(() => this.run(this.input.value), 120);
+    });
+    // Coming back to a box that still has a query in it brings its results
+    // back, instead of making the user retype a letter to see them again.
+    this.input.addEventListener("focus", () => {
+      if (this.input.value && !this.current.length) this.run(this.input.value);
     });
     this.input.addEventListener("keydown", (event) => {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -110,18 +122,28 @@ export class Search {
           .read(offset, length)
           .then(maybeGunzip)
           .then((buffer) => decodeDirectory(buffer, base))
-          .catch(() => null)
+          .catch((err) => {
+            // Not cached: a request that failed once is not an answer, and
+            // keeping it would make this letter find nothing until reload.
+            console.warn("search directory failed", err);
+            this.directories.delete(key);
+            return null;
+          })
       );
     }
     return this.directories.get(key);
   }
 
   async shardFor(query) {
-    const directory = await this.directoryFor(query[0]);
+    // By code point, the way build_search.py slices its prefixes. A string
+    // index would cut a character outside the BMP - some CJK, most historic
+    // scripts - in half, and half a character matches no shard.
+    const chars = Array.from(query);
+    const directory = await this.directoryFor(chars[0]);
     if (!directory) return [];
     for (const level of [3, 2, 1]) {
-      if (query.length < level) continue;
-      const where = directory.get(query.slice(0, level));
+      if (chars.length < level) continue;
+      const where = directory.get(chars.slice(0, level).join(""));
       if (!where) continue;
       const key = `${where[0]}:${where[1]}`;
       if (!this.shards.has(key)) {
@@ -131,7 +153,11 @@ export class Search {
             .read(where[0], where[1])
             .then(maybeGunzip)
             .then((buffer) => JSON.parse(decoder.decode(new Uint8Array(buffer))))
-            .catch(() => [])
+            .catch((err) => {
+              console.warn("search shard failed", err);
+              this.shards.delete(key);
+              return [];
+            })
         );
       }
       return await this.shards.get(key);
@@ -141,8 +167,10 @@ export class Search {
 
   async run(raw) {
     const query = normalise(raw);
-    if (query.length < 1) return this.close();
+    // Before the early return, not after it: clearing the box has to cancel a
+    // lookup that is still in flight, or its results open under an empty input.
     const token = ++this.token;
+    if (query.length < 1) return this.close();
     const entries = await this.shardFor(query);
     if (token !== this.token) return; // a later keystroke already won
 
@@ -169,6 +197,7 @@ export class Search {
       const [name, , , , , cat, country, where] = entry;
       const row = document.createElement("div");
       row.className = "result";
+      row.id = `${this.results.id}-${i}`;
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", String(i === this.active));
 
@@ -195,6 +224,24 @@ export class Search {
       this.results.append(row);
     });
     this.results.classList.add("open");
+    this.input.setAttribute("aria-expanded", "true");
+    // The list is taller than its box, so the row the arrow keys are on can be
+    // below the fold - and the list was just rebuilt, which scrolled it back
+    // to the top. Scrolled by hand rather than with scrollIntoView, which is
+    // free to scroll every ancestor too and would shift the whole page.
+    const active = this.results.children[this.active];
+    if (active) {
+      this.input.setAttribute("aria-activedescendant", active.id);
+      const box = this.results;
+      const top = active.offsetTop;
+      const bottom = top + active.offsetHeight;
+      if (top < box.scrollTop) box.scrollTop = top;
+      else if (bottom > box.scrollTop + box.clientHeight) {
+        box.scrollTop = bottom - box.clientHeight;
+      }
+    } else {
+      this.input.removeAttribute("aria-activedescendant");
+    }
   }
 
   choose(entry) {
@@ -206,6 +253,8 @@ export class Search {
 
   close() {
     this.results.classList.remove("open");
+    this.input.setAttribute("aria-expanded", "false");
+    this.input.removeAttribute("aria-activedescendant");
     this.results.textContent = "";
     this.current = [];
     this.active = -1;

@@ -258,6 +258,30 @@ def worker_main(worker_id: int, outdir: str, chunks: mp.Queue, results: mp.Queue
     results.put((worker_id, parsed, counts))
 
 
+def _fail_if_crashed(procs) -> None:
+    """Stop the run when a parser has died.
+
+    A worker only exits after it is handed the None sentinel, so one that is
+    gone while chunks are still being fed - or that exited non-zero at any
+    point - took an exception. Without this check the reader blocks forever on
+    that worker's full queue, an hour into the stage, with nothing on screen.
+    """
+    crashed = [p for p in procs if p.exitcode not in (None, 0)]
+    if crashed:
+        codes = ", ".join(f"{p.name} exit {p.exitcode}" for p in crashed)
+        sys.exit(f"a parser worker crashed ({codes}); see its traceback above")
+
+
+def _put(chunks: mp.Queue, item, procs) -> None:
+    """Queue.put that notices a dead worker instead of waiting on it forever."""
+    while True:
+        try:
+            chunks.put(item, timeout=10)
+            return
+        except queue_mod.Full:
+            _fail_if_crashed(procs)
+
+
 def run(n_workers: int, limit_gb: float | None) -> None:
     import indexed_bzip2 as ibz2
 
@@ -296,7 +320,7 @@ def run(n_workers: int, limit_gb: float | None) -> None:
                 tail = buf
                 continue
             tail = buf[cut:]
-            queues[index % n_workers].put(buf[:cut])
+            _put(queues[index % n_workers], buf[:cut], procs)
             index += 1
             total += cut
             if index % 64 == 0:
@@ -310,14 +334,19 @@ def run(n_workers: int, limit_gb: float | None) -> None:
                 print("  reached --limit-gb, stopping read", flush=True)
                 break
     if tail.strip():
-        queues[index % n_workers].put(tail)
+        _put(queues[index % n_workers], tail, procs)
 
     for q in queues:
-        q.put(None)
+        _put(q, None, procs)
 
     summary: dict[str, int] = dict.fromkeys(SCHEMAS, 0)
     for _ in procs:
-        worker_id, parsed, counts = results.get()
+        while True:
+            try:
+                worker_id, parsed, counts = results.get(timeout=10)
+                break
+            except queue_mod.Empty:
+                _fail_if_crashed(procs)
         for table, n in counts.items():
             summary[table] += n
     for p in procs:

@@ -193,6 +193,9 @@ export class CategoryFilter {
   }
 
   rebuildLookup() {
+    // Counts every change to what accept() answers, so a caller that filtered
+    // a list once can tell whether it has to do it again.
+    this.version = (this.version ?? 0) + 1;
     this.lookup.fill(0);
     for (const cat of this.categories) {
       if (!this.catOn.get(cat.id)) continue;
@@ -257,6 +260,8 @@ export class CategoryFilter {
       twisty.type = "button";
       twisty.textContent = "▶";
       twisty.title = "Show subcategories";
+      twisty.setAttribute("aria-label", `${cat.name}: subcategories`);
+      twisty.setAttribute("aria-expanded", "false");
 
       const label = document.createElement("label");
       const box = document.createElement("input");
@@ -308,6 +313,8 @@ export class CategoryFilter {
       twisty.addEventListener("click", () => {
         const open = subs.classList.toggle("open");
         twisty.textContent = open ? "▼" : "▶";
+        twisty.title = open ? "Hide subcategories" : "Show subcategories";
+        twisty.setAttribute("aria-expanded", String(open));
       });
 
       box.addEventListener("change", () => {

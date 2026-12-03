@@ -252,20 +252,29 @@ export class Tooltip {
 }
 
 export class DetailPanel {
-  constructor({ panel, body, closeButton, categories, site, style }) {
+  constructor({ panel, body, closeButton, categories, site, style, onClose = null }) {
     this.panel = panel;
     this.body = body;
     this.categories = categories;
     this.site = site;
     this.style = style;
+    this.onClose = onClose;
     this.controller = null;
     closeButton.addEventListener("click", () => this.close());
   }
 
+  get isOpen() {
+    return this.panel.classList.contains("open");
+  }
+
+  /** `onClose` fires only when something actually closed, so a caller can
+   *  close defensively without paying for a redraw each time. */
   close() {
+    const wasOpen = this.isOpen;
     this.panel.classList.remove("open");
     this.controller?.abort();
     this.controller = null;
+    if (wasOpen) this.onClose?.();
   }
 
   open(item) {

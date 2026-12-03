@@ -11,7 +11,7 @@
 
 import { writeFileSync } from "node:fs";
 
-const url = process.argv[2] ?? "http://127.0.0.1:8765/";
+const url = process.argv[2] ?? "http://127.0.0.1:8000/";
 // Pass "-" to skip the screenshot. Do not pass /dev/null: on Windows that
 // resolves to the reserved device name "nul" and the write fails.
 const shotArg = process.argv[3] ?? "-";

@@ -1,0 +1,7 @@
+# Shell scripts stay LF in every checkout. With core.autocrlf on, Windows would
+# otherwise hand tools/publish.sh back with CRLF endings - Git Bash forgives
+# that, and every other sh fails on the first line.
+*.sh text eol=lf
+
+# The tile and search packs. Never diffed, never line-ending-normalised.
+*.bin binary

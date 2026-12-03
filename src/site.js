@@ -25,8 +25,9 @@ const wikipedia = {
   // basemap says. Starting with them off makes the first view show the things
   // people came for, and both are one click away.
   //
-  // People deliberately starts off. It is the layer this map did not have, and
-  // unlike Settlements it duplicates nothing underneath it.
+  // People starts off as well, and is one click away like the other two. It
+  // duplicates nothing on the basemap, but it is by far the largest layer and
+  // every point in it sits at a borrowed, approximate coordinate.
   defaultOff: ["Settlements", "Administrative", "People"],
   thingsName: "places",
   dataNote: (m) =>

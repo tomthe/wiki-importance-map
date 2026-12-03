@@ -1,0 +1,12 @@
+# What the data pipeline (pipeline/) and its tests import. The site itself
+# needs nothing but a browser, and tools/serve.py only the standard library.
+#
+#   pip install -r requirements.txt
+#
+# Nothing is pinned. The versions noted are the ones the tests were last run
+# against, on Python 3.14.
+duckdb          # 2.0  - build_master's joins, taxonomy --verify, survey_classes
+polars          # 1.36 - build_tiles, build_search, the whole travel-map pipeline
+pyarrow         # 22   - parquet shards out of the extraction stages
+numpy           # 2.4
+indexed_bzip2   # 1.7  - parallel bz2: the 43 GB truthy dump and the pageview files

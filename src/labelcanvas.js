@@ -272,19 +272,24 @@ export class LabelCanvas {
    * testing switched off - the one drawn on top is the one that answers.
    *
    * `slop` grows every box by that many pixels, for a finger: a 9 pixel label
-   * is a target a thumb cannot hit squarely, and the boxes are drawn in
-   * importance order so the enlarged ones still resolve in favour of the more
-   * important label where two of them come to overlap.
+   * is a target a thumb cannot hit squarely. A point that is really inside a
+   * label always gets that label; the slop only decides near misses, and those
+   * are walked front to back - most important first, which is the order the
+   * boxes are in - so where two enlarged boxes overlap the more important
+   * label wins. One back-to-front pass over the enlarged boxes did neither: a
+   * tap squarely on a big name could be taken by the margin of a small one
+   * beside it.
    */
   pick(x, y, slop = 0) {
     if (x == null || y == null) return null;
+    const inside = (b, grow) =>
+      x >= b.x0 - grow && x <= b.x1 + grow && y >= b.y0 - grow && y <= b.y1 + grow;
     for (let i = this.boxes.length - 1; i >= 0; i--) {
-      const b = this.boxes[i];
-      if (
-        x >= b.x0 - slop && x <= b.x1 + slop &&
-        y >= b.y0 - slop && y <= b.y1 + slop
-      ) {
-        return b.item;
+      if (inside(this.boxes[i], 0)) return this.boxes[i].item;
+    }
+    if (slop > 0) {
+      for (const box of this.boxes) {
+        if (inside(box, slop)) return box.item;
       }
     }
     return null;

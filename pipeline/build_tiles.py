@@ -71,7 +71,7 @@ Sentinels rather than a null mask, because they compress to nothing:
 population 0xFFFFFFFF, country/admin 0xFFFF, elevation/year -32768.
 
 Usage:
-    python -m pipeline.build_tiles [--max-zoom 12] [--capacity 250]
+    python -m pipeline.build_tiles [--max-zoom 12] [--capacity 200]
 """
 
 from __future__ import annotations
@@ -216,7 +216,10 @@ def assign_zoom(
     second one, filtering the map to "Museums" at world zoom would show
     nothing at all, because no museum outranks the top few hundred cities.
     """
-    df = df.sort("score", descending=True)
+    # qid breaks ties, for the same reason it does in spread_derived: score
+    # alone is not a total order, and without it two builds of the same table
+    # could put a tied pair of items in different tiles.
+    df = df.sort(["score", "qid"], descending=[True, False])
     placed: list[pl.DataFrame] = []
     remaining = df
     for z in range(max_zoom + 1):

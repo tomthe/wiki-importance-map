@@ -1,12 +1,13 @@
 #!/bin/sh
 # Publish the site plus data/ to the gh-pages branch, as ONE root commit.
 #
-# master carries the source and its history; data/ is gitignored there. This
+# The alternative to committing data/ on main, for when its history gets too
+# big: main keeps the source, and this
 # script pushes a commit with *no parent*, so the branch is replaced wholesale
 # every time and the remote holds exactly one copy of the data no matter how
 # often the pipeline is rerun. That is the only thing that keeps a repository
-# whose payload is half a gigabyte from growing without bound - see the
-# "One thing Pages still cannot do is forget" section of the README.
+# whose payload is half a gigabyte from growing without bound - see "The one
+# thing Pages cannot do is forget" in the README's Hosting section.
 #
 # It works through a temporary index (GIT_INDEX_FILE) and git plumbing, so it
 # never checks a branch out and never touches your working tree: data/ can stay
@@ -45,7 +46,8 @@ done
 index="$root/$(git rev-parse --git-dir)/publish.idx"
 rm -f "$index"
 
-# -f because data/ is ignored on master, which is the point.
+# -f because data/* is in .gitignore, so a pack part the last build added is
+# picked up here even though plain `git add` would skip it.
 GIT_INDEX_FILE="$index" git add -f .nojekyll index.html src data voyage
 tree=$(GIT_INDEX_FILE="$index" git write-tree)
 rm -f "$index"
@@ -63,4 +65,4 @@ if [ -n "$dry" ]; then
 fi
 
 git push -f origin "$commit:refs/heads/gh-pages"
-echo "pushed to gh-pages. https://tomthe.github.io/wikipediapagerankmap/"
+echo "pushed to gh-pages. https://tomthe.github.io/wiki-importance-map/"

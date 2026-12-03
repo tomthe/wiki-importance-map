@@ -28,6 +28,11 @@ const MAX_CONCURRENT = 8;        // parallel range requests
 const MAX_CACHED_TILES = 1200;
 const MAX_CACHED_BYTES = 96e6;   // decoded; deep tiles are far bigger than the mean
 const BOUNDS_PADDING = 0.1;      // fraction of the viewport, so panning has a head start
+// How long a tile whose request failed stays "known to be empty". Long enough
+// that a host which is really down is not hammered on every pan, short enough
+// that one dropped connection on a train does not leave a hole in the map for
+// the rest of the visit.
+const RETRY_FAILED_MS = 15000;
 
 export function lonToTileX(lon, z) {
   return Math.floor(((lon + 180) / 360) * (1 << z));
@@ -53,6 +58,13 @@ export class TileManager {
     this.indexPending = new Map();
     this.runs = new Map();       // run id -> {controller, keys}
     this.needed = [];            // ordered list of keys currently in view
+    // visibleItems() is asked for on every frame of a pan and its answer only
+    // changes when the set of tiles in view does or one of them arrives, so it
+    // is kept until then. Handing back the *same array* matters as much as
+    // skipping the work: deck.gl rebuilds a layer's attributes whenever its
+    // data is a new object, and that was every dot on screen, every frame.
+    this.itemsVersion = 0;
+    this.itemsMemo = { version: -1, items: [] };
     this.queue = [];
     this.clock = 0;
     this.runId = 0;
@@ -141,9 +153,23 @@ export class TileManager {
   /** Reconcile the in-flight work with what the current view needs. */
   update(bounds, zoom) {
     this.lastView = { bounds, zoom };
+    this.forgetFailures(RETRY_FAILED_MS);
     const wanted = this.tilesForView(bounds, zoom);
     const wantedKeys = new Set(wanted.map((t) => t.key));
-    this.needed = wanted.map((t) => t.key);
+    const needed = wanted.map((t) => t.key);
+    if (
+      needed.length !== this.needed.length ||
+      needed.some((key, i) => key !== this.needed[i])
+    ) {
+      this.itemsVersion++;
+    }
+    this.needed = needed;
+    // Mark what is in view as recently used here, once per reconciliation,
+    // now that visibleItems() no longer walks the tiles on every frame.
+    for (const key of needed) {
+      const tile = this.cache.get(key);
+      if (tile) tile.used = ++this.clock;
+    }
 
     for (const [id, run] of this.runs) {
       if (!run.keys.some((key) => wantedKeys.has(key))) {
@@ -204,15 +230,16 @@ export class TileManager {
           this.runs.delete(id);
           if (err.name !== "AbortError") {
             console.warn("range failed", run.start, run.length, err);
-            // Remember the failure so a redraw does not hammer the same bytes.
-            for (const tile of run.items) this.store(tile.key, null);
+            // Remember the failure so a redraw does not hammer the same bytes -
+            // but only for a while: see forgetFailures.
+            for (const tile of run.items) this.store(tile.key, null, { failed: true });
           }
           this.pump();
         });
     }
   }
 
-  store(key, decoded) {
+  store(key, decoded, { failed = false } = {}) {
     const bytes = decoded ? decoded.bytes : 0;
     // Two runs should never carry the same tile, but the byte accounting is
     // what drives eviction, so do not let a repeat inflate it.
@@ -221,8 +248,36 @@ export class TileManager {
       items: decoded ? decoded.items : [],
       bytes,
       used: ++this.clock,
+      // When the request for it failed, as opposed to arriving and being empty
+      // or undecodable - those are facts about the data and asking again would
+      // get the same bytes.
+      failedAt: failed ? Date.now() : 0,
     });
     this.cachedBytes += bytes;
+    this.itemsVersion++;
+  }
+
+  /** Drop the placeholders left by failed requests at least `olderThan` ms
+   *  ago, so the next reconciliation asks for those tiles again. A failure is
+   *  cached to stop a dead host being hammered, not because it is an answer. */
+  forgetFailures(olderThan = 0) {
+    const cutoff = Date.now() - olderThan;
+    let dropped = 0;
+    for (const [key, tile] of this.cache) {
+      if (tile.failedAt && tile.failedAt <= cutoff) {
+        this.cache.delete(key);
+        dropped++;
+      }
+    }
+    return dropped;
+  }
+
+  /** Ask again, now, for everything that failed - the connection came back.
+   *  Refreshes even when no tile failed, because a zoom index that failed to
+   *  load leaves no placeholder behind and is only retried by an update. */
+  retryFailed() {
+    this.forgetFailures();
+    this.refresh();
   }
 
   evict(keep) {
@@ -242,15 +297,19 @@ export class TileManager {
   }
 
   /** Everything currently in view that has arrived. Missing tiles simply are
-   *  not there yet - they never blank out what is already drawn. */
+   *  not there yet - they never blank out what is already drawn.
+   *
+   *  The same array comes back until the answer changes, so a caller may use
+   *  its identity as "nothing new" - and must not modify it. */
   visibleItems() {
+    if (this.itemsMemo.version === this.itemsVersion) return this.itemsMemo.items;
     const out = [];
     for (const key of this.needed) {
       const tile = this.cache.get(key);
       if (!tile) continue;
-      tile.used = ++this.clock;
       for (const item of tile.items) out.push(item);
     }
+    this.itemsMemo = { version: this.itemsVersion, items: out };
     return out;
   }
 

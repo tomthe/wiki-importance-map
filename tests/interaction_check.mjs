@@ -6,7 +6,7 @@
 // Needs a headless Chromium on --remote-debugging-port=9222 (see
 // browser_check.mjs for the launch line). Exits non-zero on any failed step.
 
-const url = process.argv[2] ?? "http://127.0.0.1:8765/";
+const url = process.argv[2] ?? "http://127.0.0.1:8000/";
 const CDP = "http://127.0.0.1:9222";
 
 const targets = await (await fetch(`${CDP}/json`)).json();
@@ -287,12 +287,17 @@ const detail = await evaluate(`(async () => {
 // No test hook in production code, so drive the panel the way a click would.
 const panel = await evaluate(`(async () => {
   const mod = await import("./src/ui.js");
+  const { siteFor } = await import("./src/site.js");
   const manifest = await (await fetch("data/manifest.json")).json();
+  // The panel asks the site which wiki an article is on and which facts are
+  // worth a line, so it cannot be built without one.
   const p = new mod.DetailPanel({
     panel: document.getElementById("detail"),
     body: document.getElementById("detail-body"),
     closeButton: document.getElementById("detail-close"),
     categories: manifest,
+    site: siteFor("wikipedia", manifest),
+    style: { month: 0 },
   });
   p.open({
     qid: 1794, title: "Frankfurt", wiki: "Frankfurt", wikiLang: "en",
@@ -331,12 +336,17 @@ step(
 // pin on a spot this map invented.
 const borrowed = await evaluate(`(async () => {
   const mod = await import("./src/ui.js");
+  const { siteFor } = await import("./src/site.js");
   const manifest = await (await fetch("data/manifest.json")).json();
+  // The panel asks the site which wiki an article is on and which facts are
+  // worth a line, so it cannot be built without one.
   const p = new mod.DetailPanel({
     panel: document.getElementById("detail"),
     body: document.getElementById("detail-body"),
     closeButton: document.getElementById("detail-close"),
     categories: manifest,
+    site: siteFor("wikipedia", manifest),
+    style: { month: 0 },
   });
   const item = {
     qid: 937, title: "Albert Einstein", wiki: "Albert Einstein", wikiLang: "en",
@@ -390,6 +400,78 @@ step(
   JSON.stringify(borrowed.links)
 );
 await evaluate(`document.getElementById("detail-close").click()`);
+
+// --- 5c. the page's own panel, opened by a real click -----------------------
+// The two steps above build their own DetailPanel, which proves what it renders
+// and nothing about how the page wires it. This one clicks a label with the
+// mouse, and then checks the two things that only the wiring can get wrong:
+// that Escape closes the panel, and that closing it hands the space it covered
+// back to the labels instead of leaving a hole until the map is next moved.
+const clickTarget = await evaluate(`(() => {
+  const free = (b) => {
+    const x = (b.x0 + b.x1) / 2, y = (b.y0 + b.y1) / 2;
+    const el = document.elementFromPoint(x, y);
+    return el && el.closest("#map") && !el.closest(".panel") ? { x, y } : null;
+  };
+  for (const b of window.labelBoxes()) {
+    const at = free(b);
+    if (at) return { ...at, title: b.item.title };
+  }
+  return null;
+})()`);
+if (!clickTarget) {
+  step("a label is on screen to click", false, "window.labelBoxes() had none clear of the panels");
+} else {
+  const mouse = (type, extra = {}) =>
+    send("Input.dispatchMouseEvent", {
+      type, x: clickTarget.x, y: clickTarget.y, button: "none", ...extra,
+    });
+  await mouse("mouseMoved");
+  await mouse("mousePressed", { button: "left", clickCount: 1 });
+  await mouse("mouseReleased", { button: "left", clickCount: 1 });
+  const labelsNow = `Number(/^([\\d,]+) labels/.exec(
+    document.getElementById("status-text").textContent)[1].replace(/,/g, ""))`;
+  const clicked = await evaluate(`(async () => {
+    await ${sleep(700)};
+    const panel = document.getElementById("detail");
+    const opened = {
+      open: panel.classList.contains("open"),
+      heading: panel.querySelector("h2")?.textContent ?? null,
+      labels: ${labelsNow},
+    };
+    // Keep the pointer where it is; only the key is new.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await ${sleep(400)};
+    const closed = !panel.classList.contains("open");
+    const labelsAfter = ${labelsNow};
+    // What a selection made from scratch comes to, for comparison: a resize
+    // event makes the page choose its labels again without changing the view.
+    window.dispatchEvent(new Event("resize"));
+    await ${sleep(700)};
+    return { opened, closed, labelsAfter, labelsFresh: ${labelsNow} };
+  })()`);
+  step(
+    "clicking a label opens its panel",
+    clicked.opened.open && clicked.opened.heading === clickTarget.title,
+    `clicked ${JSON.stringify(clickTarget.title)}, panel shows ${JSON.stringify(clicked.opened.heading)}`
+  );
+  step("Escape closes the panel", clicked.closed, "still open");
+  // Equal to a fresh selection, not merely "no fewer than before": a panel
+  // that closed without the labels being chosen again leaves the old count in
+  // place, and only the comparison with a selection made now shows the hole.
+  step(
+    "closing the panel gives its space back to the labels",
+    clicked.labelsAfter === clicked.labelsFresh &&
+      clicked.labelsAfter >= clicked.opened.labels,
+    `${clicked.opened.labels} labels with the panel open, ${clicked.labelsAfter} ` +
+      `after closing, ${clicked.labelsFresh} when chosen afresh`
+  );
+  console.log(
+    `     labels: ${clicked.opened.labels} with the panel open, ` +
+      `${clicked.labelsAfter} after closing`
+  );
+}
+
 // The new tile columns have to survive all the way to the panel, or paying
 // 20% on the pyramid for descr_en bought nothing.
 step(

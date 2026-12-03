@@ -69,6 +69,17 @@ button, label, a, .result { -webkit-tap-highlight-color: transparent; }
   display: flex; flex-direction: column;
   z-index: 10;
 }
+/* Wide screens show the status line in the bottom left corner, which is the
+   corner a full-height control panel ends in - on a laptop the line sat on
+   top of the panel's last rows. So the panel stops short of it: 12px of
+   margin, ~30px of status line, 8px of air. Small screens have no status
+   line and get the whole height back in their own block below. */
+@media (min-width: 641px) {
+  #controls {
+    max-height: calc(100vh - 62px);
+    max-height: calc(100dvh - 62px - env(safe-area-inset-top, 0px));
+  }
+}
 #controls header {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 12px 8px;
@@ -287,6 +298,16 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 }
 #loading.hidden { display: none; }
 .maplibregl-ctrl-attrib { font-size: 10px; }
+/* MapLibre's attribution is a white pill whatever the map under it looks
+   like, which in dark mode is the brightest thing on the screen. Same
+   content, same legibility, in the panel's colours. The (i) button is a dark
+   glyph on a transparent ground, so inverting it is all it needs. */
+:root[data-theme="dark"] .maplibregl-ctrl.maplibregl-ctrl-attrib,
+:root[data-theme="dark"] .maplibregl-ctrl-attrib.maplibregl-compact {
+  background-color: var(--panel-solid); color: var(--ink-2);
+}
+:root[data-theme="dark"] .maplibregl-ctrl-attrib a { color: var(--ink-2); }
+:root[data-theme="dark"] .maplibregl-ctrl-attrib-button { filter: invert(1); }
 
 /* ---- touch ----------------------------------------------------------
    Sizing, not layout: a finger is about 9 mm across and every hit target

@@ -84,11 +84,18 @@ function fallbackStyle(theme) {
   };
 }
 
+// The map is not created until the style resolves, so a style server that
+// accepts the connection and then says nothing would hold the whole page on
+// its loading screen. After this long the labels go up on plain ground.
+const STYLE_TIMEOUT_MS = 8000;
+
 const cache = new Map();
 
 export async function basemapStyle(theme) {
-  if (cache.has(theme)) return cache.get(theme);
-  const promise = fetch(STYLE_URL[theme])
+  if (cache.has(theme)) return cache.get(theme).then((style) => structuredClone(style));
+  const promise = fetch(STYLE_URL[theme], {
+    signal: AbortSignal.timeout?.(STYLE_TIMEOUT_MS),
+  })
     .then((r) => {
       if (!r.ok) throw new Error(`${r.status} for ${STYLE_URL[theme]}`);
       return r.json();
@@ -107,6 +114,9 @@ export async function basemapStyle(theme) {
     })
     .catch((err) => {
       console.warn("basemap style unavailable, drawing labels on plain ground", err);
+      // Forgotten, not cached: the next theme switch asks the server again
+      // instead of being handed the same blank ground for the whole visit.
+      cache.delete(theme);
       return fallbackStyle(theme);
     });
   cache.set(theme, promise);

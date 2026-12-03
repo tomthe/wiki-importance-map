@@ -466,19 +466,25 @@ def load_subclass_graph(con, truthy_dir: str) -> dict[int, list[int]]:
     P106 map walk the same graph, and reading it twice would cost more than
     both searches together.
     """
+    # fetchnumpy rather than an Arrow table: DuckDB 2.0 dropped
+    # fetch_arrow_table() from a DB-API result, and this spelling is the same
+    # in every version. ORDER BY so the child lists - and therefore which of
+    # two equally distant anchors a class inherits from - do not depend on the
+    # order the parquet shards happen to be scanned in.
     edges = con.execute(
         f"""
         SELECT qid AS child, value AS parent
         FROM read_parquet('{truthy_dir}/claims_item_*.parquet')
         WHERE pid = 279
+        ORDER BY parent, child
         """
-    ).fetch_arrow_table()
+    ).fetchnumpy()
     children: dict[int, list[int]] = {}
-    for child, parent in zip(
-        edges.column("child").to_pylist(), edges.column("parent").to_pylist()
-    ):
+    n_edges = 0
+    for child, parent in zip(edges["child"].tolist(), edges["parent"].tolist()):
         children.setdefault(parent, []).append(child)
-    print(f"     P279 graph: {edges.num_rows:,} edges, {len(children):,} parents")
+        n_edges += 1
+    print(f"     P279 graph: {n_edges:,} edges, {len(children):,} parents")
     return children
 
 

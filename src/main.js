@@ -61,8 +61,35 @@ function fromTouch(event) {
   return lastPointerWasTouch;
 }
 
+// The theme somebody chose, or failing that the one their system asks for.
+//
+// Storage is wrapped because it can be unavailable outright - site data
+// blocked, some private modes, a sandboxed frame - and then merely *touching*
+// localStorage throws. Unwrapped, that exception lands at module scope and the
+// page never gets past "loading map data…", for a preference it could have
+// done without. Anything that is not one of the two themes is ignored too:
+// the palette is looked up by this string.
+const THEME_KEY = "wikimap-theme";
+function initialTheme() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem(THEME_KEY);
+  } catch {
+    /* no storage; fall through to the system preference */
+  }
+  if (stored === "light" || stored === "dark") return stored;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+function rememberTheme(theme) {
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    /* the choice lasts for this visit only */
+  }
+}
+
 const state = {
-  theme: localStorage.getItem("wikimap-theme") ?? "light",
+  theme: initialTheme(),
   viewState: { longitude: 8, latitude: 47, zoom: 3.4, pitch: 0, bearing: 0 },
   style: {
     qrankWeight: 0.5,
@@ -89,6 +116,9 @@ const state = {
   },
   hovered: null,
 };
+// Now, not once the manifest has arrived: the loading screen is themed too, and
+// a dark-mode visitor otherwise gets a white flash for as long as that takes.
+document.documentElement.dataset.theme = state.theme;
 
 // Which renderer draws the label text. "canvas" is the browser's own text
 // rasteriser, in labelcanvas.js, and the reason it is the default is written
@@ -225,22 +255,45 @@ function chooseLabels(items) {
   });
 }
 
-function scheduleLabels(items) {
+/** Choose the labels again once the view has settled. The items are read when
+ *  the timer fires, not when it is set: a tile that lands in between triggers
+ *  a selection of its own, and a list captured before it arrived would then
+ *  overwrite that selection with one that is missing the new tile's labels. */
+function scheduleLabels() {
   clearTimeout(labelTimer);
-  labelTimer = setTimeout(() => {
-    chooseLabels(items);
-    render();
-  }, 130);
+  labelTimer = setTimeout(() => render({ reselect: true }), 130);
 }
 
 /** Everything in view that passes the category filter and the importance
  *  ceiling. One list, used for the dots, the labels and the counts, so the
- *  three can never disagree about what is on the map. */
+ *  three can never disagree about what is on the map.
+ *
+ *  Kept until one of its inputs changes. During a pan none of them does, so
+ *  every frame gets the same array back and deck.gl leaves the dot layer's
+ *  buffers alone instead of rebuilding them for every dot on screen. */
+let itemsMemo = { source: null, filterVersion: -1, ceiling: "", items: [] };
+// The list the per-category counts were last written for. Same idea: they are
+// a pass over every item and ten DOM writes, and mid-pan they cannot change.
+let countedItems = null;
 function visibleItems() {
-  const { maxImportance } = state.style;
-  const items = tiles.visibleItems().filter((item) => filter.accept(item));
-  if (maxImportance >= 1) return items;
-  return items.filter((item) => importanceOf(item, state.style) <= maxImportance);
+  const source = tiles.visibleItems();
+  const { maxImportance, seasonKey } = state.style;
+  // The ceiling compares against the importance the sliders ask for, so the
+  // list depends on them too - but only while a ceiling is set.
+  const ceiling = maxImportance >= 1 ? "" : `${maxImportance}|${seasonKey}`;
+  if (
+    itemsMemo.source === source &&
+    itemsMemo.filterVersion === filter.version &&
+    itemsMemo.ceiling === ceiling
+  ) {
+    return itemsMemo.items;
+  }
+  let items = source.filter((item) => filter.accept(item));
+  if (maxImportance < 1) {
+    items = items.filter((item) => importanceOf(item, state.style) <= maxImportance);
+  }
+  itemsMemo = { source, filterVersion: filter.version, ceiling, items };
+  return items;
 }
 
 function render({ reselect = false } = {}) {
@@ -262,7 +315,10 @@ function render({ reselect = false } = {}) {
   // a flyTo transition, which deck animates internally without coming back
   // through render().
   if (renderer.labels !== "canvas") labelCanvas?.clear();
-  filter.updateCounts(items);
+  if (items !== countedItems) {
+    filter.updateCounts(items);
+    countedItems = items;
+  }
   updateStatus(visibleCount, labelled.length, displacedCount);
   return items;
 }
@@ -382,7 +438,7 @@ function flyTo(longitude, latitude, zoom) {
 async function applyTheme(theme) {
   state.theme = theme;
   document.documentElement.dataset.theme = theme;
-  localStorage.setItem("wikimap-theme", theme);
+  rememberTheme(theme);
   state.style.palette = manifest.palette[theme];
   filter?.setPalette(state.style.palette);
   render();
@@ -391,7 +447,12 @@ async function applyTheme(theme) {
   // underneath stay put.
   const map =
     deckgl?.getMapboxMap?.() ?? deckgl?.getMapLibreMap?.() ?? deckgl?._map ?? null;
-  if (map?.setStyle) map.setStyle(await basemapStyle(theme));
+  if (!map?.setStyle) return;
+  const style = await basemapStyle(theme);
+  // The style is fetched, so a second click can overtake the first. Whichever
+  // one finishes last must not be the one that wins: only the theme the page
+  // is on by now gets its basemap applied.
+  if (state.theme === theme) map.setStyle(style);
 }
 
 // ----------------------------------------------------------------- controls
@@ -488,13 +549,13 @@ function wireControls() {
     render();
   });
 
-  // False unless everything is already on, so the first click turns everything
-  // on rather than being a no-op on a partial selection - which is what the
-  // default two-categories-off state is, and what a shared link usually is too.
-  let allOn = filter.encode() === "all";
+  // Decided from what is ticked *now*, not from a flag remembered since the
+  // last click: everything on means the click clears, anything less means it
+  // fills. A remembered flag goes stale as soon as a box is ticked by hand or a
+  // shared link is applied, and then the first click does nothing visible -
+  // "turn everything on" over a selection that already is.
   $("cat-all").addEventListener("click", () => {
-    allOn = !allOn;
-    filter.setAll(allOn);
+    filter.setAll(filter.encode() !== "all");
   });
 
   // Label size and label density are both counted in pixels, and a phone has a
@@ -701,7 +762,20 @@ async function start() {
     categories: manifest,
     site,
     style: state.style,
+    // The panel was a rectangle the labels had to keep out of. Without this
+    // the hole it left stays empty until the map is next moved.
+    onClose: () => render({ reselect: true }),
   });
+  // Escape closes whatever is open on top of the map. Not while typing: the
+  // search box uses the same key to close its own result list.
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.target === $("search")) return;
+    tooltip.hide();
+    detail.close();
+  });
+  // Tiles that failed while the connection was down are worth asking for again
+  // the moment it is back, rather than whenever the map is next moved.
+  window.addEventListener("online", () => tiles.retryFailed());
 
   wireControls();
   if (site.hasSeasons) setMonth(parseMonth(link.m), { quiet: true });
@@ -723,8 +797,8 @@ function onViewStateChange({ viewState }) {
   // as the map moves under it it is pointing at the wrong thing. Hovered
   // tooltips follow the pointer and need none of this.
   if (tooltip?.touch) tooltip.hide();
-  const items = render();      // immediate, from cache
-  scheduleLabels(items ?? []); // re-declutter once the view settles
+  render();                    // immediate, from cache
+  scheduleLabels();            // re-declutter once the view settles
   scheduleTiles();             // fetch what is missing, without blocking the draw
   writeHash();
 }
